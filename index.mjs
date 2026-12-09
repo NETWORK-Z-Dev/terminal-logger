@@ -1,5 +1,89 @@
 import fs from "fs";
 
+const bracketPairs = {
+    "(": {close: ")", key: "()"},
+    "{": {close: "}", key: "{}"},
+    "[": {close: "]", key: "[]"},
+    ">": {close: "<", key: "><"},
+    "\u00bb": {close: "\u00ab", key: "\u00bb\u00ab"},
+};
+const closingBrackets = new Set(
+    Object.values(bracketPairs).map(entry => entry.close),
+);
+const defaultHighlightColor = "\x1b[1m\x1b[33m";
+const trueColorValues = new Map([
+    ["\x1b[30m", "0;0;0"],
+    ["\x1b[31m", "255;0;0"],
+    ["\x1b[32m", "0;255;0"],
+    ["\x1b[33m", "255;255;0"],
+    ["\x1b[34m", "0;0;255"],
+    ["\x1b[35m", "255;0;255"],
+    ["\x1b[36m", "0;255;255"],
+    ["\x1b[37m", "255;255;255"],
+]);
+
+function findHighlightRanges(message) {
+    const stack = [];
+    const ranges = [];
+
+    for (let index = 0; index < message.length; index += 1) {
+        const char = message[index];
+        const bracket = bracketPairs[char];
+        if (bracket) {
+            stack.push({start: index, ...bracket});
+            continue;
+        }
+        if (!closingBrackets.has(char)) continue;
+
+        for (let stackIndex = stack.length - 1; stackIndex >= 0; stackIndex -= 1) {
+            const current = stack[stackIndex];
+            if (current.close !== char) continue;
+            ranges.push({
+                start: current.start,
+                end: index + 1,
+                key: current.key,
+            });
+            stack.splice(stackIndex, 1);
+            break;
+        }
+    }
+
+    return ranges
+        .sort((a, b) => a.start - b.start || b.end - a.end)
+        .reduce((merged, range) => {
+            const previous = merged.at(-1);
+            if (previous && range.start <= previous.end) {
+                previous.end = Math.max(previous.end, range.end);
+            } else {
+                merged.push({...range});
+            }
+            return merged;
+        }, []);
+}
+
+export function highlightLogGroups(message, baseColor, options = {}) {
+    if (typeof message !== "string" || options.highlight === false) return message;
+
+    const ranges = findHighlightRanges(message);
+    if (ranges.length === 0) return message;
+
+    let result = "";
+    let cursor = 0;
+    for (const range of ranges) {
+        const highlightColor = options.bracketColors?.[range.key]
+            ?? options.highlightColor
+            ?? defaultHighlightColor;
+        result += message.slice(cursor, range.start);
+        result += Logger.colors.reset
+            + highlightColor
+            + message.slice(range.start, range.end)
+            + Logger.colors.reset
+            + baseColor;
+        cursor = range.end;
+    }
+    return result + message.slice(cursor);
+}
+
 export default class Logger {
     static logDebug = false;
 
@@ -32,7 +116,7 @@ export default class Logger {
         bgWhite: "\x1b[47m"
     };
 
-    static log(level, message, color = Logger.colors.fgWhite) {
+    static log(level, message, color = Logger.colors.fgWhite, options = {}) {
         if (message instanceof Error) {
             Logger.printErrorWithFrame(level, message, color);
             return;
@@ -40,9 +124,28 @@ export default class Logger {
 
         console.log(
             `${color}${Logger.displayDate()}[${level}]`,
-            message,
+            highlightLogGroups(message, color, options),
             Logger.colors.reset
         );
+    }
+
+    static sensitive(value, color = Logger.colors.fgCyan) {
+        const background = {
+            [Logger.colors.fgBlack]: Logger.colors.bgBlack,
+            [Logger.colors.fgRed]: Logger.colors.bgRed,
+            [Logger.colors.fgGreen]: Logger.colors.bgGreen,
+            [Logger.colors.fgYellow]: Logger.colors.bgYellow,
+            [Logger.colors.fgBlue]: Logger.colors.bgBlue,
+            [Logger.colors.fgMagenta]: Logger.colors.bgMagenta,
+            [Logger.colors.fgCyan]: Logger.colors.bgCyan,
+            [Logger.colors.fgWhite]: Logger.colors.bgWhite,
+        }[color] ?? Logger.colors.bgBlack;
+
+        const rgb = trueColorValues.get(color);
+        const sensitiveColor = rgb
+            ? `\x1b[38;2;${rgb}m\x1b[48;2;${rgb}m`
+            : color + background;
+        return `${sensitiveColor}${String(value)}${Logger.colors.reset}${color}`;
     }
 
     static printErrorWithFrame(level, err, color) {
@@ -93,46 +196,51 @@ export default class Logger {
         for (let i = 0; i < amount; i++) console.log(" ");
     }
 
-    static info(message, color = "") {
+    static info(message, color = "", options = {}) {
         Logger.log(
             "INFO",
             message,
-            color ? Logger.colors.fgCyan + color : Logger.colors.fgCyan
+            color ? Logger.colors.fgCyan + color : Logger.colors.fgCyan,
+            options,
         );
     }
 
-    static success(message, color = "") {
+    static success(message, color = "", options = {}) {
         Logger.log(
             "SUCCESS",
             message,
-            color ? Logger.colors.fgGreen + color : Logger.colors.fgGreen
+            color ? Logger.colors.fgGreen + color : Logger.colors.fgGreen,
+            options,
         );
     }
 
-    static warn(message, color = "") {
+    static warn(message, color = "", options = {}) {
         Logger.log(
             "WARN",
             message,
-            color ? Logger.colors.fgYellow + color : Logger.colors.fgYellow
+            color ? Logger.colors.fgYellow + color : Logger.colors.fgYellow,
+            options,
         );
     }
 
-    static error(message, color = "") {
+    static error(message, color = "", options = {}) {
         Logger.log(
             "ERROR",
             message,
-            color ? Logger.colors.fgRed + color : Logger.colors.fgRed
+            color ? Logger.colors.fgRed + color : Logger.colors.fgRed,
+            options,
         );
     }
 
-    static debug(message, color = "") {
+    static debug(message, color = "", options = {}) {
         if (!Logger.logDebug) return;
         Logger.log(
             "DEBUG",
             message,
             color
                 ? Logger.colors.bright + Logger.colors.fgBlack + color
-                : Logger.colors.bright + Logger.colors.fgBlack
+                : Logger.colors.bright + Logger.colors.fgBlack,
+            options,
         );
     }
 
